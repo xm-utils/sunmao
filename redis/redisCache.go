@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/go-redis/redis/v8"
@@ -14,6 +15,7 @@ import (
 
 var (
 	client *redis.Client
+	once   sync.Once
 	//ctx    context.Context
 	Key string
 )
@@ -28,16 +30,25 @@ type Config struct {
 }
 
 func InitRedisCache(config *Config) error {
-	//ctx = context.Background()
-	Key = config.Prefix
-
-	cli, err := startAndGC(config.Host, config.Password, config.DbNum)
+	var err error
+	once.Do(func() {
+		Key = config.Prefix
+		client, err = startAndGC(config.Host, config.Password, config.DbNum)
+	})
 	if err != nil {
 		return errors.New(fmt.Sprintf("can't connect redis service %v", err))
 	}
-
-	client = cli
 	return nil
+}
+
+func GetClient() *redis.Client {
+	return client
+}
+
+func Close() {
+	if client != nil {
+		_ = client.Close()
+	}
 }
 
 func associate(originKey interface{}) string {
