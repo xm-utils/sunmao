@@ -137,7 +137,7 @@ func TableName(tableName string) string {
 
 type PageParam interface {
 	IsValid() bool
-	GetLimit() (limit, offset int32)
+	GetLimit() (limit, offset int)
 }
 type TimeParam interface {
 	IsValid() bool
