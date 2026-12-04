@@ -28,6 +28,7 @@ type IdArrParam struct {
 type TimeParam struct {
 	StartTime string `json:"startTime" form:"startTime" binding:"required"` //开始时间
 	EndTime   string `json:"endTime" form:"endTime" binding:"required"`     //结束时间
+	Column    string `json:"column" form:"column" `                         //时间字段
 	st        time.Time
 	et        time.Time
 }
@@ -43,7 +44,9 @@ func (req *TimeParam) IsValid() bool {
 	req.et = ParseLocalTime(req.EndTime)
 	return true
 }
-
+func (req *TimeParam) GetColumn() string {
+	return req.Column
+}
 func (req *TimeParam) GetTimeStr() (start, end string) {
 	return req.StartTime, req.EndTime
 }
