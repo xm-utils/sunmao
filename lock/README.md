@@ -21,6 +21,7 @@ lock/
 ├── acquire.go                  # WaitAcquire/WaitAcquireSignal 轮询等待、Watchdog 续期（两端共用）
 ├── local.go                    # Local 进程内实现（零依赖，测试与单机部署）
 ├── do.go                       # Do(ctx, mu, fn)：获取-执行-释放配对
+├── manager.go                  # Manager 单实例多锁：按 key 托管后端 Mutex + refcount 自清理
 ├── stats.go                    # Stats 快照、Statser 契约、Recorder 原子计数
 ├── example_test.go             # 可运行示例（带 // Output: 断言，go test 即校验）
 ├── config.example.yaml         # 配置模板（装配层同构 struct）
@@ -197,6 +198,39 @@ err = mu.Close()
 会话在**首次真正获取时惰性创建**、深度归零或 `Close` 时 `Release`+`Destroy` 两步回收——不持锁时不白占一份会话。注意 Consul 的 `KV Release` 只解除会话绑定、**不删键**：释放后锁键会作为「`Session` 为空的墓碑」留下，值仍是上一个持有者的会话 ID（便于排障）；判断锁是否被持有要看 KV 的 `Session` 字段，不能看键是否存在。重入由本地 `depth` + Owner 校验拦下（同 Session 重复 `Acquire` 在 Consul 侧本就幂等，再由本地校验挡住跨 goroutine 误重入）。
 
 `Backend` 是 5 个方法的最小能力集（`CreateSession`/`DestroySession`/`RenewSession`/`AcquireLock`/`ReleaseLock`），方法签名与 `consul` 组件客户端逐一对应；抽象这一层的唯一目的是让测试无需真实 Consul 就能覆盖全部判定分支，生产直接传组件客户端。
+
+### Manager 单实例多锁
+
+`Mutex` 实例与 `Key` 一一绑定。当一个进程要管理很多把锁（不同作业名、不同表、不同订单维度）时，用 `Manager` 套一层：它按 key 惰性创建后端 `Mutex`、用引用计数托管生命周期，**不改 `Mutex` 契约**，对 `Local`/`redisstore`/`consulstore` 三端一致（后端经工厂函数注入）。
+
+```go
+// 工厂决定用哪个后端;闭包捕获 client/TTL 等
+mgr, err := lock.NewManager(func(key string) (lock.Mutex, error) {
+    return redisstore.New(redisstore.Config{
+        Client: rc,
+        Config: lock.Config{Key: key, TTL: 30 * time.Second},
+    })
+}, lock.WithMaxHold(5*time.Minute)) // 可选:持锁硬上限兜底
+
+err = mgr.Lock(ctx, "sharding:ddl:orders")     // 按 key 获取,内部 get-or-create
+err = mgr.TryLock(ctx, "deadletter:recover")   // 非阻塞;占用即 ErrBusy
+err = mgr.Unlock(ctx, "sharding:ddl:orders")   // 释放;引用归零即自动回收该实例
+err = mgr.Do(ctx, "job:cleanup", func() error { return run() }) // 加锁-执行-解锁配对
+
+mgr.Held("job:cleanup")  // 该键当前是否持有
+mgr.Fence("job:cleanup") // 该键栅栏值（后端不支持则 0）
+mgr.StatsAll()           // 逐键运行快照（接 metrics 采集）
+mgr.Keys()               // 当前活跃键集合
+err = mgr.Close()        // 一次性回收全部 per-key Mutex,幂等
+```
+
+**生命周期与自清理**：每个 `entry` 维护 `refs`（持锁者 + 在飞阻塞等待者）。只有当某 key 的 `refs` 归 0 且无人持有时，才 `Close` 底层 `Mutex` 并从缓存摘除。三后端在「未持锁」状态下都不占后台资源（看门狗仅在持锁期间存活、Consul 会话惰性建销），所以缓存的实质成本只是几十字节结构体，且**用完即焚、不留空闲实例**——高基数键（如每请求一个 ID）也不会让缓存无限增长，规模始终约等于当前活跃 key 数。
+
+> **尊重阻塞等待者**：`Unlock` 时若同 key 还有 goroutine 卡在 `Lock` 轮询，其 transient ref 仍 >0，实例必须存活让等待者平滑接管，不会被扔给一把已 `Close` 的锁（见 `TestManager_RespectsBlocker`）。
+
+**与 `Mutex` 契约的边界**：`Manager` 只是编排层，不改各后端的获取/释放/重入语义——同 goroutine 对同一 key 嵌套 `Lock` 仍是重入加深，跨 goroutine 仍互斥，`Unlock` 仍须与一次成功的 `Lock`/`TryLock` 配对（无配对返回 `ErrNotHeld`）。默认 `GoroutineOwner` 下「谁加锁谁在同一 goroutine 解锁」依然成立。
+
+**MaxHold 兜底**：`WithMaxHold(d)` 给单次连续持锁设上限，到点管理器强制 `Close` 该实例（停看门狗、归还租约）并摘除，漏掉的那次 `Unlock` 随后报 `ErrNotHeld`。专门兜「持锁后忘 `Unlock`（panic 被吞/分支漏放）导致缓存常驻 + 看门狗永续续期 → 锁再无人能拿」这一在 Manager 模式下被放大的泄漏形态。正常路径靠 `defer Unlock` 或 `Do` 归还即可，无需开启。注意它兜的是**租约不再被无限续**（互斥正确性由服务端保证），那个卡死的 goroutine 自身仍要靠最终 `Unlock` 或 `mgr.Close()` 退出。
 
 ### 自定义后端时复用的两块
 
