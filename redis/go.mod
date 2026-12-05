@@ -2,7 +2,10 @@ module github.com/xm-utils/sunmao/redis
 
 go 1.24.2
 
-require github.com/go-redis/redis/v8 v8.11.5
+require (
+	github.com/go-redis/redis/v8 v8.11.5
+	golang.org/x/sync v0.19.0
+)
 
 require (
 	github.com/cespare/xxhash/v2 v2.1.2 // indirect

@@ -27,6 +27,7 @@
   - [自动序列化](#自动序列化)
   - [Key 前缀管理](#key-前缀管理)
   - [Lua 脚本执行](#lua-脚本执行)
+  - [缓存防护工具](#缓存防护工具)
 - [配置说明](#配置说明)
   - [Config 配置结构](#config-配置结构)
   - [配置参数详解](#配置参数详解)
@@ -76,6 +77,7 @@
 - ✅ **Stream 支持**：完整的 Stream 功能，包括消费者组和消息确认
 - ✅ **发布订阅**：支持 Publish/Subscribe 模式
 - ✅ **Lua 脚本**：支持执行 Lua 脚本
+- ✅ **缓存防护**：内置穿透（空值缓存）、击穿（互斥回源）、雪崩（过期抖动）便捷工具
 - ✅ **连接管理**：自动连接检测和超时控制
 
 ## 🚀 安装
@@ -858,6 +860,66 @@ result, err := redis.Eval(ctx, `
     end
     return current
 `, []string{"counter"}, 100)
+```
+
+### 缓存防护工具
+
+针对缓存穿透、缓存击穿、缓存雪崩等极端场景，提供 `GetOrLoad` / `CacheRemember` / `Remember` 便捷工具，防护策略均可通过 `CacheProtect` 独立开关（zero value 安全，对应策略自动关闭）：
+
+```go
+type CacheProtect struct {
+    TTL      int64  // 正常值缓存过期时间（秒）
+    NullTTL  int64  // >0 时启用空值缓存（防穿透），建议 30~300 秒
+    Jitter   int64  // >0 时过期时间叠加 [0, Jitter] 秒随机抖动（防雪崩）
+    Mutex    int64  // >0 时启用互斥重建（防击穿），值为首选回源等待毫秒数
+    MutexKey string // 互斥标记 key 前缀，为空使用默认前缀
+}
+```
+
+#### 防穿透 + 防击穿 + 防雪崩一体
+
+```go
+cfg := &redis.CacheProtect{
+    TTL:     3600, // 正常值缓存 1 小时
+    NullTTL: 60,   // 数据源不存在时缓存空值标记 60 秒，拦截恶意/重复查询
+    Jitter:  300,  // 过期时间附加 0~300 秒随机抖动，避免大批 key 同时失效
+    Mutex:   500,  // 未命中时互斥回源，其余请求最多等待 500ms 后重试缓存
+}
+
+user, err := redis.GetOrLoad(ctx, "user:1001", func(ctx context.Context) (User, error) {
+    u, ok := db.FindUser(ctx, 1001)
+    if !ok {
+        return User{}, redis.ErrCacheNotFound // 触发空值缓存
+    }
+    return u, nil
+}, cfg)
+if errors.Is(err, redis.Nil) {
+    // 命中空值标记：数据源确认不存在，未发起回源
+}
+```
+
+工作方式：
+
+- **缓存穿透**：loader 返回 `ErrCacheNotFound`（或 `redis.Nil`）时写入空值标记，`NullTTL` 内相同 key 直接返回 `redis.Nil`，不再打到数据源；
+- **缓存击穿**：`Mutex > 0` 时通过 SetNX 互斥标记 + singleflight 双层收敛，同 key 并发回源只发生一次，抢到者回源、其余等待后重试缓存；
+- **缓存雪崩**：`Jitter > 0` 时每次写入的过期时间在 `TTL` 基础上叠加随机抖动，错峰失效。
+
+缓存值反序列化失败时视为未命中自动回源重建；loader 返回的其他错误原样返回，不会污染缓存。
+
+#### 批量预热防雪崩
+
+```go
+// 写入时叠加 0~600 秒随机抖动，避免回填的 key 在同一秒集中失效
+for _, id := range hotUserIDs {
+    err := redis.Remember(ctx, fmt.Sprintf("user:%d", id), user, 3600, 600)
+}
+```
+
+#### 占位场景重建
+
+```go
+// 命中空值标记时同样触发回源重建，适用于"先占位后更新"的场景
+user, err := redis.CacheRemember(ctx, "user:1001", loadUserFromDB, cfg)
 ```
 
 ## ⚙️ 配置说明
@@ -1800,12 +1862,18 @@ for _, g := range groups {
 ## 📦 依赖
 
 ```go
-require github.com/go-redis/redis/v8 v8.11.5
+require (
+    github.com/go-redis/redis/v8 v8.11.5
+    golang.org/x/sync v0.19.0
+)
 ```
 
 **间接依赖：**
 - github.com/cespare/xxhash/v2 v2.1.2
 - github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f
+
+**测试依赖：**
+- github.com/alicebob/miniredis/v2 v2.41.0
 
 ## 📄 许可证
 

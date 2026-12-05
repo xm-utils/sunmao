@@ -142,6 +142,17 @@ func Eval(ctx context.Context, script string, keys []string, args ...interface{}
 
 	return cmd.Val(), cmd.Err()
 }
+
+func TTL(ctx context.Context, key string) (time.Duration, error) {
+	ttl := client.TTL(ctx, associate(key))
+	return ttl.Val(), ttl.Err()
+}
+
+func PTTL(ctx context.Context, key string) (time.Duration, error) {
+	ttl := client.PTTL(ctx, associate(key))
+	return ttl.Val(), ttl.Err()
+}
+
 func encode(data interface{}) (string, error) {
 	// 使用反射来处理各种类型
 	val := reflect.ValueOf(data)
