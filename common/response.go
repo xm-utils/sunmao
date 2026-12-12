@@ -32,7 +32,7 @@ type SelectTree struct {
 
 // Response 统一响应结构
 type Response struct {
-	Code    int32       `json:"code"`
+	Code    int         `json:"code"`
 	Message string      `json:"message"`
 	Data    interface{} `json:"data,omitempty"`
 }
@@ -58,16 +58,10 @@ func GinSuccess(c *gin.Context, data interface{}, message ...string) {
 }
 
 // GinError 错误响应
-func GinError(c *gin.Context, code int, message ...string) {
-	msg := ""
-	if len(message) > 0 {
-		msg = message[0]
-	} else {
-		msg = ErrorMessage[code]
-	}
+func GinError(c *gin.Context, err CustomError) {
 	c.JSON(http.StatusOK, Response{
-		Code:    int32(code),
-		Message: msg,
+		Code:    err.Code(),
+		Message: err.Error(),
 	})
 }
 
