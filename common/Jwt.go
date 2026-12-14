@@ -3,9 +3,11 @@ package common
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 )
@@ -319,6 +321,20 @@ func (s *Jwt) GetUsernameFromToken(token string) (string, error) {
 }
 
 // ==================== 包级别兼容函数（委托至单例） ====================
+func GetTokenFormGinContext(c *gin.Context) string {
+	// 获取Authorization头
+	authHeader := c.GetHeader("Authorization")
+	if authHeader == "" {
+		return ""
+	}
+
+	// 检查Bearer前缀
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		return ""
+	}
+
+	return strings.TrimPrefix(authHeader, "Bearer ")
+}
 
 // GenerateClaimsToken 包级别快捷函数，委托至 Jwt 单例
 func GenerateClaimsToken(claims jwt.Claims) (string, error) {
