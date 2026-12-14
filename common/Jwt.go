@@ -3,10 +3,8 @@ package common
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 )
@@ -29,23 +27,18 @@ type CustomClaimsImpl struct {
 	UserId   int64  `json:"userId"`
 	UserName string `json:"userName"`
 	ClientIp string `json:"client_ip"` // 客户端IP
+	DeviceId string `json:"device_id"` // 设备ID
 	jwt.RegisteredClaims
 }
 
 func (c *CustomClaimsImpl) GetId() string       { return c.ID }
 func (c *CustomClaimsImpl) GetUserId() int64    { return c.UserId }
 func (c *CustomClaimsImpl) GetUsername() string { return c.UserName }
+func (c *CustomClaimsImpl) GetDeviceId() string { return c.DeviceId }
+
 func (c *CustomClaimsImpl) SetJwtClaims(claims jwt.RegisteredClaims) {
 	c.RegisteredClaims = claims
 }
-
-type Claims struct {
-	CustomClaimsImpl
-	UserType int    `json:"user_type"`
-	DeviceId string `json:"device_id"` // 设备ID
-}
-
-func (c *Claims) GetDeviceId() string { return c.DeviceId }
 
 // RefreshClaims 刷新令牌的声明
 type RefreshClaims struct {
@@ -68,17 +61,14 @@ func GenerateClaimsToken(claims jwt.Claims) (string, error) {
 }
 
 // GenerateAccessToken 生成访问令牌
-func GenerateAccessToken(uid int64, username string, userType int, deviceId string, clientIp string) (string, string, error) {
+func GenerateAccessToken(uid int64, username string, deviceId string, clientIp string) (string, string, error) {
 	now := time.Now()
 	expireTime := now.Add(time.Duration(TokenInvalidTime) * time.Hour)
 
-	claims := Claims{
-		CustomClaimsImpl: CustomClaimsImpl{
-			UserId:   uid,
-			UserName: username,
-			ClientIp: clientIp,
-		},
-		UserType: userType,
+	claims := CustomClaimsImpl{
+		UserId:   uid,
+		UserName: username,
+		ClientIp: clientIp,
 		DeviceId: deviceId,
 	}
 	claims.SetJwtClaims(jwt.RegisteredClaims{
@@ -89,12 +79,6 @@ func GenerateAccessToken(uid int64, username string, userType int, deviceId stri
 		Subject:   fmt.Sprintf("user_%d", uid),
 		ID:        uuid.NewString(),
 	})
-
-	//tokenClaims := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	//token, err := tokenClaims.SignedString(jwtSecret)
-	//if err != nil {
-	//	return "", err
-	//}
 
 	token, err := GenerateClaimsToken(claims)
 
@@ -129,18 +113,6 @@ func GenerateRefreshToken(uid int64, originalJti string, deviceId string) (strin
 }
 
 func GenerateTokenPairWithClaims(claims CustomClaims) (accessToken string, refreshToken string, err error) {
-	now := time.Now()
-	expireTime := now.Add(time.Duration(TokenInvalidTime) * time.Hour)
-
-	claims.SetJwtClaims(jwt.RegisteredClaims{
-		ExpiresAt: jwt.NewNumericDate(expireTime),
-		IssuedAt:  jwt.NewNumericDate(now),
-		NotBefore: jwt.NewNumericDate(now),
-		Issuer:    "common-jwt-service",
-		Subject:   fmt.Sprintf("user_%d", claims.GetUserId()),
-		ID:        uuid.NewString(),
-	})
-
 	accessToken, err = GenerateClaimsToken(claims)
 	if err != nil {
 		return
@@ -155,24 +127,37 @@ func GenerateTokenPairWithClaims(claims CustomClaims) (accessToken string, refre
 }
 
 // GenerateTokenPair 生成访问令牌和刷新令牌对
-func GenerateTokenPair(uid int64, username string, userType int, deviceId string, clientIp string) (accessToken string, refreshToken string, err error) {
-	var claimsID = ""
-	accessToken, claimsID, err = GenerateAccessToken(uid, username, userType, deviceId, clientIp)
-	if err != nil {
-		return
-	}
+func GenerateTokenPair(uid int64, username string, deviceId string, clientIp string) (accessToken string, refreshToken string, err error) {
 
-	refreshToken, err = GenerateRefreshToken(uid, claimsID, deviceId)
-	if err != nil {
-		return
-	}
+	now := time.Now()
+	expireTime := now.Add(time.Duration(TokenInvalidTime) * time.Hour)
 
-	return accessToken, refreshToken, nil
+	claims := CustomClaimsImpl{
+		UserId:   uid,
+		UserName: username,
+		ClientIp: clientIp,
+		DeviceId: deviceId,
+	}
+	claims.SetJwtClaims(jwt.RegisteredClaims{
+		ExpiresAt: jwt.NewNumericDate(expireTime),
+		IssuedAt:  jwt.NewNumericDate(now),
+		NotBefore: jwt.NewNumericDate(now),
+		Issuer:    "common-jwt-service",
+		Subject:   fmt.Sprintf("user_%d", uid),
+		ID:        uuid.NewString(),
+	})
+
+	return GenerateTokenPairWithClaims(&claims)
 }
 
 // ParseAccessToken 解析访问令牌（使用默认Claims类型）
-func ParseAccessToken(token string) (*Claims, error) {
-	return ParseAccessTokenWithClaims(token, &Claims{})
+func ParseAccessToken(token string) (*CustomClaimsImpl, error) {
+	return ParseAccessTokenWithClaims(token, &CustomClaimsImpl{})
+}
+
+// ValidateAccessToken 验证访问令牌是否有效（使用默认Claims类型）
+func ValidateAccessToken(token string) (*CustomClaimsImpl, error) {
+	return ValidateAccessTokenWithClaims(token, &CustomClaimsImpl{})
 }
 
 // ParseAccessTokenWithClaims 解析访问令牌，支持自定义Claims实体
@@ -200,6 +185,17 @@ func ParseAccessTokenWithClaims[T CustomClaims](token string, claims T) (T, erro
 	return c, nil
 }
 
+// ValidateAccessTokenWithClaims 验证访问令牌是否有效，支持自定义Claims实体
+func ValidateAccessTokenWithClaims[T CustomClaims](token string, claims T) (T, error) {
+	parsed, err := ParseAccessTokenWithClaims(token, claims)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+
+	return parsed, nil
+}
+
 // ParseRefreshToken 解析刷新令牌
 func ParseRefreshToken(token string) (*RefreshClaims, error) {
 	tokenClaims, err := jwt.ParseWithClaims(token, &RefreshClaims{}, func(token *jwt.Token) (interface{}, error) {
@@ -220,22 +216,6 @@ func ParseRefreshToken(token string) (*RefreshClaims, error) {
 	}
 
 	return claims, nil
-}
-
-// ValidateAccessToken 验证访问令牌是否有效（使用默认Claims类型）
-func ValidateAccessToken(token string) (*Claims, error) {
-	return ValidateAccessTokenWithClaims(token, &Claims{})
-}
-
-// ValidateAccessTokenWithClaims 验证访问令牌是否有效，支持自定义Claims实体
-func ValidateAccessTokenWithClaims[T CustomClaims](token string, claims T) (T, error) {
-	parsed, err := ParseAccessTokenWithClaims(token, claims)
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-
-	return parsed, nil
 }
 
 // ValidateRefreshToken 验证刷新令牌是否有效
@@ -273,6 +253,15 @@ func RefreshAccessToken(refreshTokenStr string, claimsFunc func(*RefreshClaims) 
 	return
 }
 
+// GetUserInfoFromToken 从令牌中提取用户信息
+func GetUserInfoFromToken(token string) (int64, string, error) {
+	claims, err := ValidateAccessToken(token)
+	if err != nil {
+		return 0, "", err
+	}
+	return claims.UserId, claims.UserName, nil
+}
+
 // GetUidFromToken 从令牌中提取用户ID
 func GetUidFromToken(token string) (int64, error) {
 	claims, err := ValidateAccessToken(token)
@@ -289,18 +278,4 @@ func GetUsernameFromToken(token string) (string, error) {
 		return "", err
 	}
 	return claims.UserName, nil
-}
-
-func GetTokenFormGinContext(c *gin.Context) string {
-	authHeader := c.GetHeader(GinHeaderTokenKey)
-	if authHeader == "" {
-		return ""
-	}
-	// 检查Bearer前缀
-	if !strings.HasPrefix(authHeader, "Bearer ") {
-		return ""
-	}
-
-	return strings.TrimPrefix(authHeader, "Bearer ")
-
 }
